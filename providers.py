@@ -97,6 +97,9 @@ RETIRED_MODELS = {
 }
 
 _AUTH_ERRORS = (401, 403)
+# "Trying again will not help" for the transcription engines (bad key or request).
+# Also read by the Android runtime's Deepgram client, so keep the name.
+_NON_RETRYABLE = (400, 401, 403)
 
 _COOLDOWN = {}   # (provider, model) -> time.monotonic() when it may be tried again
 _STRIKES = {}    # (provider, model) -> busy failures in a row; each doubles the next rest
@@ -155,6 +158,15 @@ def _next_recovery(providers):
         pending = [until - now for (prov, model), until in _COOLDOWN.items()
                    if prov in providers and until > now and (prov, model) not in _DEAD]
     return min(pending) if pending else None
+
+
+def _is_timeout(error):
+    """True for a request that hung until its timeout (socket, urllib or httpx)."""
+    import socket
+    if isinstance(error, (TimeoutError, socket.timeout)):
+        return True
+    reason = getattr(error, "reason", None)          # urllib wraps it in URLError
+    return isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(error).lower()
 
 
 def _rest_for(status, wait, body=""):
@@ -459,12 +471,16 @@ def _gemini_chat(prompt, temperature, json_mode, log, prefer_model=None):
                 _cool_down("gemini", model, _rest_for(e.code, wait, body), log, why)
                 break
             except Exception as e:
-                # Timeouts and dropped connections: one quick retry, then rest the model.
-                if attempt < 2:
+                # A timeout already cost GEMINI_TIMEOUT seconds; waiting that long again
+                # on the same overloaded model is how one call stalled for many minutes.
+                # Rest it at once. A dropped connection gets one quick retry first.
+                if attempt < 2 and not _is_timeout(e):
                     _say(log, f"    [chat] gemini {model} attempt {attempt} failed: {e}")
                     time.sleep(2)
                     continue
-                _cool_down("gemini", model, 30, log, f"unreachable ({type(e).__name__})")
+                _cool_down("gemini", model, 60 if _is_timeout(e) else 30, log,
+                           "timed out" if _is_timeout(e) else f"unreachable ({type(e).__name__})")
+                break
     return None
 
 
@@ -750,55 +766,208 @@ def chunk_chars_for(prefer_model=None):
 #   {"segments": [{"start","end","text","words":[{"word","start","end"}]}]}
 # ─────────────────────────────────────────────────────────────
 
+_GROQ_WHISPER_MODELS = ("whisper-large-v3", "whisper-large-v3-turbo")
+
+
+def _audio_seconds(path, log=None):
+    """Length of an audio file in seconds via ffprobe, or None."""
+    try:
+        result = run_cmd(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                          "-of", "default=noprint_wrappers=1:nokey=1", path],
+                         timeout=60, retries=1, log=log, label="ffprobe-audio")
+        return float((result.stdout or "").strip().splitlines()[0])
+    except Exception:
+        return None
+
+
+def _groq_wait(err):
+    """Seconds Groq asked us to wait (uncapped, unlike _retry_after_seconds), or None.
+    An audio quota can name a wait of many minutes, and that must be seen as such."""
+    headers = getattr(getattr(err, "response", None), "headers", None) or {}
+    for name in ("retry-after", "x-ratelimit-reset-audio-seconds", "x-ratelimit-reset-requests"):
+        try:
+            secs = _parse_duration((headers.get(name) or "").strip())
+        except Exception:
+            secs = None
+        if secs:
+            return secs
+    return None
+
+
+def _groq_parts(duration, chunk, overlap, min_tail=60.0):
+    """(core_start, core_end, cut_start, cut_end) for each part. Cores tile the audio
+    with no gaps; cuts add `overlap` on each side so a word at a core edge is heard
+    whole by one part. A tail shorter than `min_tail` joins the previous part."""
+    starts = [0.0]
+    while starts[-1] + chunk < duration:
+        starts.append(starts[-1] + chunk)
+    if len(starts) > 1 and duration - starts[-1] < min_tail:
+        starts.pop()
+    parts = []
+    for i, core_start in enumerate(starts):
+        core_end = starts[i + 1] if i + 1 < len(starts) else duration
+        parts.append((core_start, core_end,
+                      max(0.0, core_start - overlap), min(duration, core_end + overlap)))
+    return parts
+
+
+def _groq_whisper_once(client, path, language, log, spent):
+    """Transcribe one file. Returns (model, segments, words), None when this file
+    failed, or "fatal" when the key or request is rejected outright. `spent` collects
+    models whose audio quota ran out, so later parts go straight to the other one."""
+    with open(path, "rb") as f:
+        audio = f.read()
+    max_wait = _env_float("GROQ_WHISPER_MAX_WAIT", 90)
+    for model in _GROQ_WHISPER_MODELS:
+        if model in spent:
+            continue
+        for attempt in range(1, 4):
+            try:
+                _say(log, f"  [transcribe] Groq Whisper {model} attempt {attempt}/3")
+                tr = client.audio.transcriptions.create(
+                    file=(os.path.basename(path), audio), model=model,
+                    response_format="verbose_json", language=language,
+                    timestamp_granularities=["word", "segment"])
+                data = json.loads(tr.model_dump_json())
+                segs, words = data.get("segments") or [], data.get("words") or []
+                if words and segs and "words" not in segs[0]:
+                    # Word timestamps arrive at the root; hang each on its segment.
+                    for s in segs:
+                        s["words"] = []
+                    for w in words:
+                        for s in segs:
+                            if s["start"] <= w["start"] <= s["end"]:
+                                s["words"].append(w)
+                                break
+                if segs:
+                    return model, segs, words
+                _say(log, f"  [transcribe] Groq {model} returned no segments")
+                break
+            except Exception as e:
+                status = getattr(e, "status_code", None)
+                if status in _NON_RETRYABLE:
+                    _say(log, f"  [transcribe] Groq Whisper rejected the request (HTTP {status}): {e}")
+                    joblog.ai("transcribe", "groq", model, ok=False, detail=f"HTTP {status}")
+                    return "fatal"
+                if status == 413:
+                    _say(log, f"  [transcribe] Groq {model}: file too large (HTTP 413)")
+                    break
+                if status == 429:
+                    wait = _groq_wait(e)
+                    if attempt < 3 and wait is not None and wait <= max_wait:
+                        _say(log, f"  [transcribe] Groq {model} rate-limited — waiting {wait:.0f}s")
+                        time.sleep(wait)
+                        continue
+                    spent.add(model)
+                    _say(log, f"  [transcribe] Groq {model} audio quota used up for now"
+                              + (f" (resets in {wait / 60:.0f} min)" if wait else "")
+                              + " — switching model")
+                    joblog.ai("transcribe", "groq", model, ok=False, detail="audio quota used up")
+                    break
+                if attempt < 3:
+                    _say(log, f"  [transcribe] Groq {model} error (attempt {attempt}): {e} — retry in {2 ** attempt}s")
+                    time.sleep(2 ** attempt)
+                    continue
+                break
+    return None
+
+
 def _groq_whisper_transcribe(audio_path, language, log):
-    api_key = os.environ.get("GROQ_API_KEY")
+    """Groq Whisper, splitting long audio into overlapping parts.
+
+    Groq rejects uploads over its size cap (25 MB on the free tier, about 1h45m of
+    the 32 kbps speech mp3), which made it useless as the fallback for long streams.
+    Audio longer than GROQ_WHISPER_CHUNK_SECONDS (or over the cap) is cut into
+    parts, each transcribed on its own, then shifted back to source time and
+    stitched. A segment is kept only from the part whose core window it starts in,
+    so the overlap never duplicates or truncates words at a join."""
+    api_key = (os.environ.get("GROQ_API_KEY") or "").strip()
     if not api_key:
         return None
     try:
         from groq import Groq
     except Exception:
         return None
+    # max_retries=0: these loops own the retries; the SDK's own would multiply them.
+    client = Groq(api_key=api_key, max_retries=0)
+    spent = set()
 
-    client = Groq(api_key=api_key)
-    with open(audio_path, "rb") as f:
-        audio_bytes = f.read()
+    chunk = max(120.0, _env_float("GROQ_WHISPER_CHUNK_SECONDS", 1200))
+    overlap = _env_float("GROQ_WHISPER_OVERLAP_SECONDS", 3)
+    limit_mb = _env_float("GROQ_WHISPER_MAX_MB", 25)
+    size_mb = os.path.getsize(audio_path) / (1024 * 1024)
+    duration = _audio_seconds(audio_path, log)
 
-    models = ["whisper-large-v3", "whisper-large-v3-turbo"]
-    for model in models:
-        for attempt in range(1, 4):
+    if size_mb <= limit_mb and (duration is None or duration <= chunk + 60):
+        got = _groq_whisper_once(client, audio_path, language, log, spent)
+        if not got or got == "fatal":
+            return None
+        model, segs, words = got
+        joblog.ai("transcribe", "groq", model, ok=True, detail=f"{len(segs)} segments")
+        return {"segments": segs, "words": words, "_engine": f"groq:{model}"}
+
+    if duration is None:
+        _say(log, f"  [transcribe] Groq Whisper skipped: audio is {size_mb:.0f} MB and its "
+                  "length could not be measured to split it")
+        return None
+
+    parts = _groq_parts(duration, chunk, overlap)
+    _say(log, f"  [transcribe] Groq Whisper: {duration / 60:.0f} min of audio in "
+              f"{len(parts)} parts of up to {chunk / 60:.0f} min")
+    import tempfile
+    import shutil
+    workdir = tempfile.mkdtemp(prefix="groq-parts-", dir=os.path.dirname(os.path.abspath(audio_path)))
+    segments, all_words, models, missing = [], [], set(), []
+    try:
+        for i, (core_start, core_end, cut_start, cut_end) in enumerate(parts):
+            if CANCEL_CHECK is not None:
+                CANCEL_CHECK()
+            if len(spent) == len(_GROQ_WHISPER_MODELS):
+                missing.extend(range(i, len(parts)))
+                break
+            part = os.path.join(workdir, f"part_{i:03d}.mp3")
+            cut = run_cmd(["ffmpeg", "-y", "-ss", f"{cut_start:.3f}", "-t", f"{cut_end - cut_start:.3f}",
+                           "-i", audio_path, "-vn", "-ar", "16000", "-ac", "1", "-b:a", "32k",
+                           "-f", "mp3", part], timeout=300, retries=1, log=log, label="ffmpeg-groq-part")
+            if cut.returncode != 0 or not os.path.isfile(part):
+                _say(log, f"  [transcribe] Groq part {i + 1}/{len(parts)}: could not cut the audio")
+                missing.append(i)
+                continue
+            got = _groq_whisper_once(client, part, language, log, spent)
             try:
-                _say(log, f"  [transcribe] Groq Whisper {model} attempt {attempt}/3")
-                tr = client.audio.transcriptions.create(
-                    file=(os.path.basename(audio_path), audio_bytes),
-                    model=model,
-                    response_format="verbose_json",
-                    language=language,
-                    timestamp_granularities=["word", "segment"],
-                )
-                data = json.loads(tr.model_dump_json())
-                segs = data.get("segments", [])
-                top_words = data.get("words", [])
-                # Attach root-level word timestamps to their segments if needed.
-                if top_words and segs and "words" not in segs[0]:
-                    for s in segs:
-                        s["words"] = []
-                    for w in top_words:
-                        for s in segs:
-                            if s["start"] <= w["start"] <= s["end"]:
-                                s["words"].append(w)
-                                break
-                if segs:
-                    joblog.ai("transcribe", "groq", model, ok=True, detail=f"{len(segs)} segments")
-                    return {"segments": segs, "words": top_words, "_engine": f"groq:{model}"}
-            except Exception as e:
-                status = getattr(e, "status_code", None)
-                if status in _NON_RETRYABLE:
-                    _say(log, f"  [transcribe] Groq {model}: non-retryable {status}: {e}")
-                    break
-                wait = 2 ** attempt
-                _say(log, f"  [transcribe] Groq {model} error (attempt {attempt}): {e} — retry in {wait}s")
-                time.sleep(wait)
-    return None
+                os.remove(part)
+            except OSError:
+                pass
+            if got == "fatal":
+                return None
+            if not got:
+                missing.append(i)
+                continue
+            model, segs, words = got
+            models.add(model)
+            shift = lambda w: {**w, "start": w["start"] + cut_start, "end": w["end"] + cut_start}
+            for s in segs:
+                start = s["start"] + cut_start
+                if core_start <= start < core_end:
+                    seg = {**s, "start": start, "end": s["end"] + cut_start,
+                           "words": [shift(w) for w in s.get("words") or []]}
+                    segments.append(seg)
+            all_words.extend(shift(w) for w in words if core_start <= w["start"] + cut_start < core_end)
+            _say(log, f"  [transcribe] Groq part {i + 1}/{len(parts)} done via {model}")
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+    if not segments:
+        return None
+    done = len(parts) - len(missing)
+    detail = f"{len(segments)} segments, {done}/{len(parts)} parts"
+    if missing:
+        gaps = ", ".join(f"{parts[i][0] / 60:.0f}-{parts[i][1] / 60:.0f} min" for i in missing)
+        _say(log, f"  [transcribe] WARNING: Groq transcript has gaps ({gaps}); clips can only "
+                  "come from the transcribed parts")
+    joblog.ai("transcribe", "groq", "+".join(sorted(models)), ok=True, detail=detail)
+    return {"segments": segments, "words": all_words,
+            "_engine": f"groq:{'+'.join(sorted(models))} ({done}/{len(parts)} parts)"}
 
 
 def _deepgram_transcribe(audio_path, language, log, diarize=False):
@@ -824,7 +993,10 @@ def _deepgram_transcribe(audio_path, language, log, diarize=False):
                 _say(log, f"  [transcribe] Deepgram {model} attempt {attempt}/2")
                 # api_key MUST be passed explicitly: deepgram-sdk 7.x dropped the
                 # no-arg constructor's env lookup, which silently broke transcription.
-                client = DeepgramClient(api_key=api_key)
+                # The SDK's default 60s timeout is shorter than Deepgram takes to
+                # answer for a long recording, which failed every attempt.
+                client = DeepgramClient(api_key=api_key,
+                                        timeout=_env_float("DEEPGRAM_TIMEOUT", 600))
                 kw = {}
                 if diarize:
                     kw["diarize"] = True

@@ -208,6 +208,28 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(out["segments"][0]["speaker"], 1)
         self.assertEqual(out["segments"][0]["words"][0], {"word": "Hi,", "start": 0, "end": 1, "speaker": 1})
 
+    def test_deepgram_errors_fall_back_instead_of_crashing(self):
+        try:
+            import requests
+        except ImportError:
+            self.skipTest("requests is not installed")
+        sys.path.insert(0, str(PROJECT))
+        try:
+            import providers  # noqa: F401  (the runtime reads providers._NON_RETRYABLE)
+        except Exception as error:
+            self.skipTest(f"providers unavailable: {error}")
+        with tempfile.NamedTemporaryFile(suffix=".mp3") as audio, \
+                mock.patch.dict(os.environ, {"DEEPGRAM_API_KEY": "k"}), mock.patch.object(runtime.time, "sleep"):
+            response = types.SimpleNamespace(status_code=401)
+            rejected = requests.HTTPError("401")
+            rejected.response = response
+            with mock.patch("requests.post", side_effect=rejected) as post:
+                self.assertIsNone(runtime._deepgram_transcribe(audio.name, "hi", None))
+                self.assertEqual(post.call_count, 1)                        # a bad key is not retried
+            with mock.patch("requests.post", side_effect=requests.ConnectionError("reset")) as post:
+                self.assertIsNone(runtime._deepgram_transcribe(audio.name, "hi", None))
+                self.assertEqual(post.call_count, 4)                        # 2 attempts x 2 models
+
     def test_publishing_the_same_clip_twice_reuses_its_gallery_item(self):
         with tempfile.TemporaryDirectory() as root:
             runtime._root = root

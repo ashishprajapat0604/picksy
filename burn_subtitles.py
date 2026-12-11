@@ -12,6 +12,7 @@ import unicodedata
 import argparse
 import providers
 import viral_council
+import clip_vision
 import publish_kit
 import joblog
 
@@ -679,6 +680,10 @@ def _sz(px: int, frame: tuple) -> int:
 CAPTION_SIZE_MIN = 0.6
 CAPTION_SIZE_MAX = 1.8
 CAPTION_SIZE_DEFAULT = 1.0
+# Headline size multiplier, the same 0.6-1.8 range as the captions.
+TITLE_SIZE_MIN = 0.6
+TITLE_SIZE_MAX = 1.8
+TITLE_SIZE_DEFAULT = 1.0
 
 _HI_FONTSIZE    = 60
 _TITLE_FONTSIZE = 64
@@ -1248,7 +1253,8 @@ def make_caption_ass(segments: list, ass_path: str,
                      caption_size: float = CAPTION_SIZE_DEFAULT,
                      caption_xy_en=None,
                      position_hi: str = "",
-                     position_en: str = "") -> tuple:
+                     position_en: str = "",
+                     title_size: float = TITLE_SIZE_DEFAULT) -> tuple:
     """Write ONE ASS file on a 1080x1920 frame.
 
     layout == "single": ONE caption track in `language`, pinned to `position`, styled
@@ -1317,6 +1323,12 @@ def make_caption_ass(segments: list, ass_path: str,
         """A caption font size with the user's multiplier applied."""
         return max(10, int(round(px * csize)))
 
+    try:
+        tsize = max(TITLE_SIZE_MIN, min(TITLE_SIZE_MAX, float(title_size)))
+    except (TypeError, ValueError):
+        tsize = TITLE_SIZE_DEFAULT
+    title_px = max(10, int(round(_TITLE_FONTSIZE * tsize)))
+
     cap_xy = _norm_xy(caption_xy)
     ttl_xy = _norm_xy(title_xy)
     prt_xy = _norm_xy(part_xy)
@@ -1346,12 +1358,12 @@ def make_caption_ass(segments: list, ass_path: str,
         if ttl_xy:
             # Free placement: centre-anchored style + a per-line \pos override.
             styles.append(_style_row("TITLE", head_font, head_preset, 5, 0,
-                                      primary=head_primary, fontsize=_TITLE_FONTSIZE, frame=F))
+                                      primary=head_primary, fontsize=title_px, frame=F))
             prefix = _pos_tag(ttl_xy, F)
         else:
             align, mv = _position_layout(default_pos, video_box, F)
             styles.append(_style_row("TITLE", head_font, head_preset, align, mv,
-                                      primary=head_primary, fontsize=_TITLE_FONTSIZE, frame=F))
+                                      primary=head_primary, fontsize=title_px, frame=F))
             prefix = ""
         events.append(f"Dialogue: 0,{_fmt_ass_time(0)},{_fmt_ass_time(full_end)},TITLE,,0,0,0,,"
                       f"{prefix}{head_text}")
@@ -1424,11 +1436,11 @@ def make_caption_ass(segments: list, ass_path: str,
         if show_title and title:
             if ttl_xy:
                 styles.append(_style_row("TITLE", head_font, head_preset, 5, 0,
-                                          primary=head_primary, fontsize=_TITLE_FONTSIZE, frame=F))
+                                          primary=head_primary, fontsize=title_px, frame=F))
                 t_prefix = _pos_tag(ttl_xy, F)
             else:
                 styles.append(_style_row("TITLE", head_font, head_preset, 8, _sz(270, F),
-                                          primary=head_primary, fontsize=_TITLE_FONTSIZE, frame=F))
+                                          primary=head_primary, fontsize=title_px, frame=F))
                 t_prefix = ""
             events.append(f"Dialogue: 0,{_fmt_ass_time(0)},{_fmt_ass_time(full_end)},TITLE,,0,0,0,,"
                           f"{t_prefix}{head_text}")
@@ -1873,6 +1885,7 @@ def burn_subtitles_for_clip(raw_path: str, clip_index: int, job_dir: str, clips_
                              caption_xy_en=None,
                              position_hi: str = "",
                              position_en: str = "",
+                             title_size: float = TITLE_SIZE_DEFAULT,
                              hook_start: float = None,
                              hook_end: float = None,
                              logo: dict = None) -> str:
@@ -1985,7 +1998,7 @@ def burn_subtitles_for_clip(raw_path: str, clip_index: int, job_dir: str, clips_
                 hindi_font="Noto Sans Devanagari",
                 latin_font=_la_family or "Poppins",
                 title_font=_ti_family or "", title_style=title_style,
-                title_color=title_color,
+                title_color=title_color, title_size=title_size,
                 clip_duration=render_duration,
                 video_box=_video_box(*(src_dims if src_dims and src_dims[0]
                                        else _probe_dimensions(raw_path, log)),
@@ -2094,6 +2107,7 @@ def burn_subtitles_for_clip(raw_path: str, clip_index: int, job_dir: str, clips_
                     caption_xy_en=caption_xy_en,
                     position_hi=position_hi,
                     position_en=position_en,
+                    title_size=title_size,
                 )
                 log.log(f"     Tracks : {primary} primary cues / {secondary} secondary cues / "
                         f"title={'yes' if has_title else 'no'} (fontsdir={fontsdir or 'system'})")
@@ -2311,6 +2325,10 @@ def execute_subtitle_workflow(
             caption_size = float(cfg.get("caption_size", CAPTION_SIZE_DEFAULT))
         except (TypeError, ValueError):
             caption_size = CAPTION_SIZE_DEFAULT
+        try:
+            title_size = float(cfg.get("title_size", TITLE_SIZE_DEFAULT))
+        except (TypeError, ValueError):
+            title_size = TITLE_SIZE_DEFAULT
         position_hi = str(cfg.get("subtitle_position_hi", "") or "").lower()
         position_en = str(cfg.get("subtitle_position_en", "") or "").lower()
         if position_hi not in ("top", "middle", "bottom", "below"):
@@ -2581,6 +2599,17 @@ def execute_subtitle_workflow(
                     # render because the council choked.
                     log.error(f"Viral council failed (clips are unaffected): {e}", e)
 
+            if want_kit and clip_vision.enabled():
+                # On-device vision (Gemini Nano on supported phones): what each clip
+                # looks like, for more specific titles. A bonus like the council.
+                try:
+                    joblog.begin("Look at clips (on-device vision)")
+                    seen = clip_vision.annotate(briefs, raw_clips, job_dir, log, status_callback)
+                    joblog.end("Look at clips (on-device vision)", ok=seen > 0,
+                               detail=f"{seen}/{len(briefs)} clip(s)")
+                except Exception as e:
+                    log.error(f"On-device vision failed (titles use the transcript): {e}", e)
+
             if want_kit:
                 if status_callback:
                     status_callback("Writing titles, captions and hashtags...")
@@ -2670,6 +2699,7 @@ def execute_subtitle_workflow(
                 caption_xy_en=caption_xy_en,
                 position_hi=position_hi,
                 position_en=position_en,
+                title_size=title_size,
                 # Hook-first cold open, chosen during selection. None for clips that
                 # were too short for one, and for every sequential part.
                 hook_start=rc.get("hook_start") if hook_first else None,

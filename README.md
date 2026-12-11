@@ -1,5 +1,7 @@
 # ShortsAI — Hindi Viral Clip Studio
 
+**Android:** [`Android Studio · Beta`](android/README.md) bundles this Studio interface, the same AI provider setup, and FFmpeg video processing on the phone. Additional mobile tools carry Beta badges. See its README for installation, builds and validation.
+
 Turn a long Hindi video (file or link) into ready-to-post **9:16 vertical Shorts**.
 Describe the clips you want in plain English, and the AI finds those moments, cuts
 them clean at full sentences, and burns in captions exactly how you like them.

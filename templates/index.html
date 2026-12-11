@@ -2402,7 +2402,7 @@ const S = {
   podStyle: "both", hostColor: "", guestColor: "",
   burn: true, layout: "single", lang: "hindi", pos: "bottom",
   style: "outline", accent: "#66BB6A", capColor: "", words: 0,
-  capSize: 1.0, posHi: "", posEn: "",
+  capSize: 1.0, titleSize: 1.0, posHi: "", posEn: "",
   hindiFont: "", latinFont: "",
   showTitle: false, council: true, kit: true,
   aspect: "9:16", fit: "fit", model: "auto",
@@ -3189,7 +3189,7 @@ function renderPreview() {
   if (headline) {
     title.dataset.meme = headline.includes("\n") ? "1" : "0";
     title.className = "ov " + (S.titleStyle ? "cs-" + S.titleStyle : "pv-title-def");
-    title.style.fontSize = px(66);
+    title.style.fontSize = px(64 * S.titleSize);   // the renderer's _TITLE_FONTSIZE
     title.style.color = S.titleColor || "";
     const tf = (S.fonts.english.find((f) => f.key === (S.titleFont || S.latinFont)) || {}).family;
     title.style.fontFamily = tf ? `"${tf}", system-ui` : "";
@@ -3366,7 +3366,7 @@ if (window.ResizeObserver) {
   });
 });
 $("resetXY").addEventListener("click", () => {
-  S.xy = { cap: null, title: null, part: null, logo: null };
+  S.xy = { cap: null, capEn: null, title: null, part: null, logo: null };
   renderPreview();
 });
 addEventListener("resize", renderPreview);
@@ -3462,6 +3462,7 @@ function getOptions() {
     caption_color: S.capColor,
     caption_words: S.words,
     caption_size: S.capSize,
+    title_size: S.titleSize,
     subtitle_position_hi: S.posHi,
     subtitle_position_en: S.posEn,
     caption_xy_en: S.xy.capEn,

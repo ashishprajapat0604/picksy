@@ -1,0 +1,29 @@
+Piksy Android Studio 1.1 beta — bundled processing components
+
+FFmpegKit maintained 8.1.9, full-gpl variant
+Maven: dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9
+Source and build scripts: https://github.com/ffmpegkit-maintained/ffmpeg
+Corresponding source instructions:
+https://github.com/ffmpegkit-maintained/ffmpeg/blob/main/docs/CORRESPONDING-SOURCE.md
+This variant includes the libx264 encoder used by the original rendering
+pipeline, libass subtitle rendering, FreeType and HarfBuzz font shaping.
+The AAR includes GPLv3 and component license texts as Android raw resources
+(license.txt, license_x264.txt, license_libass.txt and other license_*.txt).
+Distribution of an APK containing this GPL variant must meet its source and
+license obligations. Preserve these notices and the corresponding source.
+
+Chaquopy 17.2.0 — embedded CPython 3.12 Android runtime
+https://github.com/chaquo/chaquopy
+https://chaquo.com/chaquopy/license/
+
+AndroidX Media3 — native Quick editor
+https://github.com/androidx/media — Apache License 2.0
+
+Python packages retain their bundled distribution metadata and license files:
+FastAPI, Starlette, Uvicorn, Pydantic, Groq, yt-dlp, gdown, Requests, HTTPX,
+python-multipart, python-dotenv and their dependencies.
+
+Font sources and exact filenames are maintained in the project's run.py
+FONT_URLS catalogue (Google Fonts and Noto Fonts). These typefaces are provided
+under the SIL Open Font License. Font names and notices remain embedded in
+the unmodified TTF files. https://openfontlicense.org/

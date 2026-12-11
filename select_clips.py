@@ -673,7 +673,7 @@ def _generate_dense_clips(segments: list, n_needed: int, chosen: list,
 # The chunk SIZE is not a constant — it comes from providers.chunk_chars_for(), which
 # sizes it for whichever model is actually going to answer. This matters enormously:
 # a 60-minute Hindi transcript is ~78k characters, which is ONE Gemini call but a
-# dozen Groq calls that then throttle each other against a 12k tokens/minute ceiling.
+# dozen Groq calls that then throttle each other against an 8k tokens/minute ceiling.
 # Sizing every provider like the smallest one was why long videos returned no AI
 # picks at all and silently fell back to time-based coverage clips.
 #
@@ -681,8 +681,8 @@ def _generate_dense_clips(segments: list, n_needed: int, chosen: list,
 #   GROQ_SELECTION_MODEL / GROQ_SELECTION_MODEL_FALLBACK — the Groq models to use.
 #   SELECTION_MAX_CHUNKS — hard ceiling on calls per job, so a 3-hour upload cannot
 #                          fan out into a hundred requests.
-SELECTION_MODEL_PRIMARY  = os.environ.get("GROQ_SELECTION_MODEL", "llama-3.3-70b-versatile")
-SELECTION_MODEL_FALLBACK = os.environ.get("GROQ_SELECTION_MODEL_FALLBACK", "llama-3.1-8b-instant")
+SELECTION_MODEL_PRIMARY  = os.environ.get("GROQ_SELECTION_MODEL", "openai/gpt-oss-120b")
+SELECTION_MODEL_FALLBACK = os.environ.get("GROQ_SELECTION_MODEL_FALLBACK", "qwen/qwen3.8-27b")
 SELECTION_MAX_CHUNKS     = int(os.environ.get("SELECTION_MAX_CHUNKS", "16"))
 SELECTION_CHUNK_PAUSE    = float(os.environ.get("SELECTION_CHUNK_PAUSE", "0"))
 
@@ -1664,6 +1664,7 @@ def execute_selection_workflow(
     options.setdefault("caption_accent", "")                # '#RRGGBB' highlight for the karaoke/word_pop active word
     options.setdefault("caption_color", "")                 # '#RRGGBB' caption text colour ('' = the style's own)
     options.setdefault("caption_size", 1.0)                 # font-size multiplier (0.6-1.8)
+    options.setdefault("title_size", 1.0)                   # headline font-size multiplier (0.6-1.8)
     options.setdefault("subtitle_position_hi", "")           # dual layout: Hindi track ('' = classic top)
     options.setdefault("subtitle_position_en", "")           # dual layout: English track ('' = classic bottom)
     options.setdefault("caption_xy_en", None)                # dual layout: dragged English position
@@ -1935,6 +1936,7 @@ def execute_selection_workflow(
                 "piksy_watermark":   bool(options.get("piksy_watermark", True)),
                 "guest_color":       options.get("guest_color", ""),
                 "caption_size":      options.get("caption_size", 1.0),
+                "title_size":        options.get("title_size", 1.0),
                 "subtitle_position_hi": options.get("subtitle_position_hi", ""),
                 "subtitle_position_en": options.get("subtitle_position_en", ""),
                 "caption_xy_en":     options.get("caption_xy_en"),

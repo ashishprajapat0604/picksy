@@ -32,6 +32,7 @@ import json
 import time
 import shutil
 import subprocess
+import threading
 
 import joblog
 
@@ -62,21 +63,147 @@ def _say(log, msg):
 
 # ─────────────────────────────────────────────────────────────
 # CHAT  (Google Gemini  ->  Groq  ->  OpenRouter)
+#
+# Free tiers are the whole budget here, so the chain is built for them:
+#   1. A busy model (429/5xx) is put on a COOLDOWN and the chain moves on at once
+#      instead of sleeping on it. Later calls in the same job skip it until the
+#      cooldown ends, so a 12-chunk selection pays for "Gemini is overloaded" once,
+#      not twelve times. Short waits (Groq's token window often reopens in a few
+#      seconds) are still waited out in place: moving on would only cost a worse model.
+#   2. A retired model (404) is DEAD for the rest of the process, and Groq and
+#      OpenRouter are asked which models really exist. In 2026 Groq dropped its Llama
+#      models and OpenRouter its free Llama, which silently left Gemini with no working
+#      fallback at all; an upstream retirement now costs nothing.
+#   3. In json_mode an answer that does not parse counts as a failure, so the next
+#      provider gets a turn instead of the caller getting junk.
+#   4. If EVERY provider is cooling down, chat() waits for the first one to recover
+#      (up to CHAT_PATIENCE seconds) instead of failing the job.
 # ─────────────────────────────────────────────────────────────
 
-DEFAULT_GROQ_MODELS = ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"]
+# Groq's free chat models, best reasoning first. All three share the free tier's
+# 8k tokens/minute, so CHAT_CHUNK_CHARS sizes Groq's transcript chunks to fit.
+DEFAULT_GROQ_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
 
-# A non-retryable HTTP status means "trying again won't help" (auth/bad request).
-_NON_RETRYABLE = (400, 401, 403)
+# Tried after OPENROUTER_MODEL. Free ids churn often: the live model list prunes these,
+# and when none survive the largest-context free models stand in.
+DEFAULT_OPENROUTER_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free",
+                             "google/gemma-4-31b-it:free",
+                             "google/gemma-4-26b-a4b-it:free"]
+
+# Retired ids that may still sit in a .env or a saved UI setting, mapped forward.
+RETIRED_MODELS = {
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+}
+
+_AUTH_ERRORS = (401, 403)
+
+_COOLDOWN = {}   # (provider, model) -> time.monotonic() when it may be tried again
+_STRIKES = {}    # (provider, model) -> busy failures in a row; each doubles the next rest
+_DEAD = set()    # (provider, model) that 404'd: retired, never retried this process
+_LIVE = {}       # provider -> the model ids it reports, or None when the list failed
+_health_lock = threading.Lock()
+
+# Optional hook, called while chat() waits out a cooldown, so a host (the Android
+# runtime) can abort a cancelled job instead of sleeping through it.
+CANCEL_CHECK = None
+
+
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _usable(provider, model):
+    if (provider, model) in _DEAD:
+        return False
+    with _health_lock:
+        return _COOLDOWN.get((provider, model), 0.0) <= time.monotonic()
+
+
+def _cool_down(provider, model, seconds, log, why):
+    """Rest a failing model. Repeat failures double the rest (up to 15 minutes, or the
+    provider's own longer wait): an overloaded Gemini model often stays overloaded for
+    an hour, and re-checking it every 30s would tax every call of a long job."""
+    with _health_lock:
+        strikes = _STRIKES.get((provider, model), 0)
+        _STRIKES[(provider, model)] = strikes + 1
+        base = max(5.0, float(seconds))
+        seconds = min(max(base, min(base * 2 ** min(strikes, 6), 900.0)), 3600.0)
+        _COOLDOWN[(provider, model)] = time.monotonic() + seconds
+    _say(log, f"    [chat] {provider} {model} {why} — resting it {seconds:.0f}s, moving on")
+    joblog.ai("chat", provider, model, ok=False, detail=f"{why}; cooldown {seconds:.0f}s")
+
+
+def _recovered(provider, model):
+    with _health_lock:
+        _STRIKES.pop((provider, model), None)
+
+
+def _mark_dead(provider, model, log):
+    _DEAD.add((provider, model))
+    _say(log, f"    [chat] {provider} model '{model}' is retired (404) — skipping it from now on")
+    joblog.ai("chat", provider, model, ok=False, detail="404 retired model")
+
+
+def _next_recovery(providers):
+    """Seconds until the first cooling model of these providers is usable, or None."""
+    now = time.monotonic()
+    with _health_lock:
+        pending = [until - now for (prov, model), until in _COOLDOWN.items()
+                   if prov in providers and until > now and (prov, model) not in _DEAD]
+    return min(pending) if pending else None
+
+
+def _rest_for(status, wait, body=""):
+    """How long a busy model should rest before it is tried again."""
+    text = (body or "").lower()
+    if status == 429 and ("perday" in text or "per day" in text or "daily" in text):
+        return 3600.0                     # a daily quota will not come back in a minute
+    if wait:
+        return wait
+    return 60.0 if status == 429 else 30.0
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
+
+
+def _clean(text):
+    """Drop reasoning a model wrote inline (<think>…</think>) ahead of its answer."""
+    text = _THINK_BLOCK.sub("", text or "")
+    open_at = text.lower().find("<think>")
+    if open_at != -1:                     # unterminated: the answer never arrived
+        text = text[:open_at]
+    return text.strip()
+
+
+def _parses_as_json(text):
+    """Lenient check, matching what the callers' own parsers tolerate: code fences,
+    or prose around a single JSON object/array."""
+    t = (text or "").strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", t).strip()
+    candidates = [t]
+    for open_ch, close_ch in (("{", "}"), ("[", "]")):
+        start, end = t.find(open_ch), t.rfind(close_ch)
+        if 0 <= start < end:
+            candidates.append(t[start:end + 1])
+    for candidate in candidates:
+        try:
+            json.loads(candidate)
+            return True
+        except ValueError:
+            continue
+    return False
 
 
 def _retry_after_seconds(err, fallback):
-    """How long to wait after a 429, read from the provider's own headers.
+    """How long a provider asked us to wait after a 429, read from its own headers.
 
     Groq's free tier is token-per-minute limited, and it says exactly how long the
-    caller must wait. Sleeping a blind 2s and giving up — which is what this used to
-    do — turns one throttled call into a failed job, so honour the header when it is
-    there and cap it so a pathological value cannot stall the pipeline."""
+    caller must wait. Capped so a pathological value cannot stall the pipeline."""
     headers = getattr(getattr(err, "response", None), "headers", None) or \
               getattr(err, "headers", None) or {}
     for name in ("retry-after", "x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"):
@@ -92,6 +219,16 @@ def _retry_after_seconds(err, fallback):
     return fallback
 
 
+_BODY_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"([^"]+)"')
+
+
+def _body_retry_delay(body):
+    """Gemini puts its wait in the error body ("retryDelay": "37s"), not a header."""
+    match = _BODY_RETRY_DELAY.search(body or "")
+    secs = _parse_duration(match.group(1)) if match else None
+    return min(75.0, max(1.0, secs + 1.0)) if secs else None
+
+
 # Order matters: 'ms' must be tried before 'm', or "185ms" reads as 185 MINUTES.
 _DURATION_UNITS = (("ms", 0.001), ("h", 3600.0), ("m", 60.0), ("s", 1.0))
 _DURATION_TOKEN = re.compile(r"(\d+(?:\.\d+)?)\s*(ms|h|m|s)", re.I)
@@ -104,9 +241,7 @@ def _parse_duration(raw):
     Retry-After is a bare integer count of seconds ("60"), while Groq reports
     Go-style compound durations in its rate-limit headers — "2m52.8s", "6s", and
     very commonly sub-second values like "185ms". Reading those milliseconds as
-    minutes is a 60000x error in the direction that hurts: it would park the
-    pipeline for the full backoff cap on a header that meant "carry on in a fifth
-    of a second"."""
+    minutes is a 60000x error in the direction that hurts."""
     try:
         return float(raw)          # bare seconds, per the HTTP spec
     except (TypeError, ValueError):
@@ -121,14 +256,38 @@ def _parse_duration(raw):
     return total if matched else None
 
 
-def _groq_chat(prompt, temperature, json_mode, models, log):
-    """Try each Groq model with rate-limit-aware retry/backoff. Returns text or None.
+# Groq ids that are not chat models, kept out of auto-discovered fallbacks.
+_GROQ_NOT_CHAT = ("whisper", "guard", "orpheus", "tts", "allam", "playai", "compound")
 
-    Groq's free tier caps llama-3.3-70b at 12k tokens/minute, and a Hindi transcript
-    tokenises at roughly 0.5 tokens per character — so a couple of chunks in a row can
-    exhaust the whole minute. A 429 here is normal and recoverable, and is treated as
-    such: wait out the window the header names rather than burning the attempt."""
-    api_key = os.environ.get("GROQ_API_KEY")
+
+def _groq_candidates(requested, client, log):
+    """The requested models (retired ids mapped forward), then the defaults, pruned to
+    what this key can actually call. If none of them exist any more, every chat model
+    Groq lists stands in, so a retirement upstream cannot empty the chain."""
+    wanted = []
+    for model in list(requested or []) + DEFAULT_GROQ_MODELS:
+        model = RETIRED_MODELS.get(model, model)
+        if model and model not in wanted:
+            wanted.append(model)
+    if "groq" not in _LIVE:
+        try:
+            _LIVE["groq"] = {m.id for m in client.models.list().data}
+        except Exception as e:
+            _say(log, f"    [chat] groq model list unavailable ({e}) — using configured models")
+            _LIVE["groq"] = None
+    live = _LIVE["groq"]
+    if not live:
+        return wanted
+    present = [m for m in wanted if m in live]
+    if present:
+        return present
+    _say(log, "    [chat] none of the configured Groq models exist — using Groq's current list")
+    return sorted(m for m in live if not any(tag in m.lower() for tag in _GROQ_NOT_CHAT))
+
+
+def _groq_chat(prompt, temperature, json_mode, models, log):
+    """Groq, trying each available model. Returns text or None."""
+    api_key = (os.environ.get("GROQ_API_KEY") or "").strip()
     if not api_key:
         return None
     try:
@@ -137,54 +296,67 @@ def _groq_chat(prompt, temperature, json_mode, models, log):
         _say(log, f"    [chat] groq sdk unavailable: {e}")
         return None
 
-    client = Groq(api_key=api_key)
+    # max_retries=0: the SDK's own silent retries would sleep on a busy model that the
+    # cooldown logic below would rather skip.
+    client = Groq(api_key=api_key, max_retries=0)
     kwargs = {"messages": [{"role": "user", "content": prompt}], "temperature": temperature}
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
 
-    attempts = int(os.environ.get("GROQ_MAX_ATTEMPTS", "3"))
-    for model in models:
+    attempts = max(1, int(_env_float("GROQ_MAX_ATTEMPTS", 3)))
+    short_wait = _env_float("CHAT_SHORT_WAIT", 8)
+    for model in _groq_candidates(models, client, log):
+        if not _usable("groq", model):
+            continue
         for attempt in range(1, attempts + 1):
             try:
                 resp = client.chat.completions.create(model=model, **kwargs)
-                joblog.ai("chat", "groq", model, ok=True)
-                return resp.choices[0].message.content.strip()
+                text = _clean(resp.choices[0].message.content)
+                if text:
+                    joblog.ai("chat", "groq", model, ok=True)
+                    _recovered("groq", model)
+                    return text
+                _say(log, f"    [chat] groq {model} returned no text")
+                joblog.ai("chat", "groq", model, ok=False, detail="empty answer")
+                break
             except Exception as e:
                 status = getattr(e, "status_code", None)
-                if status in _NON_RETRYABLE:
-                    _say(log, f"    [chat] groq {model}: non-retryable {status}: {e}")
+                if status == 404:
+                    _mark_dead("groq", model, log)
+                    break
+                if status in _AUTH_ERRORS:
+                    _say(log, f"    [chat] groq rejected the key (HTTP {status}) — check GROQ_API_KEY")
+                    joblog.ai("chat", "groq", model, ok=False, detail=f"HTTP {status} key rejected")
+                    return None
+                if status in (400, 413):
+                    # Bad request, invalid JSON from the model, or a prompt bigger than the
+                    # free tier's per-minute budget: a retry won't help, another model may.
+                    _say(log, f"    [chat] groq {model}: HTTP {status}: {str(e)[:200]}")
                     joblog.ai("chat", "groq", model, ok=False, detail=f"HTTP {status}")
                     break
-                if status == 404:
-                    _say(log, f"    [chat] groq model '{model}' not available on this key — skipping")
-                    joblog.ai("chat", "groq", model, ok=False, detail="404 not on this key")
-                    break
-                if attempt >= attempts:
-                    _say(log, f"    [chat] groq {model} gave up after {attempts} attempts: {e}")
-                    joblog.ai("chat", "groq", model, ok=False,
-                              detail=f"gave up after {attempts} tries"
-                                     + (f" (HTTP {status})" if status else ""))
-                    break
-                wait = _retry_after_seconds(e, 2.0 * attempt)
-                kind = "rate-limited" if status == 429 else "failed"
-                _say(log, f"    [chat] groq {model} attempt {attempt} {kind} — waiting {wait:.0f}s")
-                time.sleep(wait)
+                wait = _retry_after_seconds(e, None)
+                pause = wait if wait is not None else 2.0 * attempt
+                if attempt < attempts and pause <= short_wait:
+                    _say(log, f"    [chat] groq {model} attempt {attempt} "
+                              f"{'rate-limited' if status == 429 else 'failed'} — waiting {pause:.0f}s")
+                    time.sleep(pause)
+                    continue
+                why = f"busy (HTTP {status})" if status else f"unreachable ({type(e).__name__})"
+                _cool_down("groq", model, _rest_for(status, wait, str(e)), log, why)
+                break
     return None
 
 
 # Gemini models tried in order, first one that answers wins. Google retires model
 # ids on a rolling basis (gemini-2.0-flash and gemini-2.5-flash are both 404 to new
-# keys now), which is exactly why this is a LIST and not a constant: a retired
-# default used to take the whole provider down silently. The `-latest` alias sits in
-# the middle as the always-valid safety net.
-DEFAULT_GEMINI_MODELS = ["gemini-3.7-flash", "gemini-flash-latest", "gemini-3.5-flash"]
+# keys now), which is exactly why this is a LIST and not a constant. The `-latest`
+# alias sits in the middle as the always-valid safety net. The newest Flash is often
+# the one "experiencing high demand" (503), so older ones follow as extra rungs.
+DEFAULT_GEMINI_MODELS = ["gemini-3.7-flash", "gemini-flash-latest", "gemini-3.6-flash",
+                         "gemini-3.5-flash"]
 
 _GEMINI_ENDPOINT = ("https://generativelanguage.googleapis.com/v1beta/models"
                     "/{model}:generateContent")
-
-# Model ids that 404'd this process — never retried, so a long job pays the dead-model
-# cost once instead of once per transcript chunk.
-_GEMINI_DEAD = set()
 
 
 def _gemini_models(prefer=None):
@@ -223,13 +395,9 @@ def _gemini_extract(payload):
 def _gemini_chat(prompt, temperature, json_mode, log, prefer_model=None):
     """Google Gemini over plain REST. Returns text or None.
 
-    Deliberately has NO SDK dependency. The google-generativeai package was an
-    install-time trap: when it was missing (which it was), a perfectly valid
-    GEMINI_API_KEY still reported the provider as unavailable and the UI greyed the
-    Gemini card out with "key not set". urllib is in the standard library, so a key
-    on its own is now genuinely sufficient. This also accepts both the legacy
-    'AIza…' keys and the current 'AQ.…' AI Studio format, since the wire protocol is
-    the same for both."""
+    Deliberately has NO SDK dependency: urllib is in the standard library, so a key
+    on its own is genuinely sufficient. Accepts both the legacy 'AIza…' keys and the
+    current 'AQ.…' AI Studio format, since the wire protocol is the same for both."""
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return None
@@ -237,15 +405,16 @@ def _gemini_chat(prompt, temperature, json_mode, log, prefer_model=None):
     import urllib.error
 
     cfg = {"temperature": temperature,
-           "maxOutputTokens": int(os.environ.get("GEMINI_MAX_TOKENS", "8192"))}
+           "maxOutputTokens": int(_env_float("GEMINI_MAX_TOKENS", 8192))}
     if json_mode:
         cfg["responseMimeType"] = "application/json"
     data = json.dumps({"contents": [{"role": "user", "parts": [{"text": prompt}]}],
                        "generationConfig": cfg}).encode("utf-8")
-    timeout = int(os.environ.get("GEMINI_TIMEOUT", "240"))
+    timeout = _env_float("GEMINI_TIMEOUT", 240)
+    short_wait = _env_float("CHAT_SHORT_WAIT", 8)
 
     for model in _gemini_models(prefer_model):
-        if model in _GEMINI_DEAD:
+        if not _usable("gemini", model):
             continue
         for attempt in range(1, 3):
             try:
@@ -256,8 +425,10 @@ def _gemini_chat(prompt, temperature, json_mode, log, prefer_model=None):
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     payload = json.loads(resp.read().decode("utf-8"))
                 text, finish = _gemini_extract(payload)
+                text = _clean(text)
                 if text:
                     joblog.ai("chat", "gemini", model, ok=True)
+                    _recovered("gemini", model)
                     return text
                 _say(log, f"    [chat] gemini {model} returned no text (finish={finish})")
                 joblog.ai("chat", "gemini", model, ok=False, detail=f"empty (finish={finish})")
@@ -265,71 +436,140 @@ def _gemini_chat(prompt, temperature, json_mode, log, prefer_model=None):
             except urllib.error.HTTPError as e:
                 body = ""
                 try:
-                    body = e.read().decode("utf-8", "replace")[:200]
+                    body = e.read(4096).decode("utf-8", "replace")
                 except Exception:
                     pass
                 if e.code == 404:
-                    # Retired/unknown model id — move down the ladder, permanently.
-                    _GEMINI_DEAD.add(model)
-                    _say(log, f"    [chat] gemini model '{model}' unavailable (404) — trying next")
-                    joblog.ai("chat", "gemini", model, ok=False, detail="404 retired model")
+                    _mark_dead("gemini", model, log)
                     break
-                if e.code in _NON_RETRYABLE:
-                    _say(log, f"    [chat] gemini: non-retryable {e.code}: {body}")
-                    joblog.ai("chat", "gemini", model, ok=False, detail=f"HTTP {e.code}")
+                if e.code in _AUTH_ERRORS or "API_KEY_INVALID" in body:
+                    _say(log, f"    [chat] gemini rejected the key (HTTP {e.code}) — check GEMINI_API_KEY")
+                    joblog.ai("chat", "gemini", model, ok=False, detail=f"HTTP {e.code} key rejected")
                     return None
-                wait = _retry_after_seconds(e, 2.0 * attempt)
-                _say(log, f"    [chat] gemini {model} attempt {attempt} failed "
-                          f"(HTTP {e.code}) — waiting {wait:.0f}s")
-                if attempt >= 2:
-                    joblog.ai("chat", "gemini", model, ok=False,
-                              detail=f"HTTP {e.code}" + (" rate limited" if e.code == 429 else ""))
-                time.sleep(wait)
+                if e.code == 400:
+                    _say(log, f"    [chat] gemini {model}: HTTP 400: {body[:200]}")
+                    joblog.ai("chat", "gemini", model, ok=False, detail="HTTP 400")
+                    break
+                wait = _retry_after_seconds(e, None) or _body_retry_delay(body)
+                if attempt < 2 and wait is not None and wait <= short_wait:
+                    _say(log, f"    [chat] gemini {model} HTTP {e.code} — waiting {wait:.0f}s")
+                    time.sleep(wait)
+                    continue
+                why = "rate-limited (HTTP 429)" if e.code == 429 else f"busy (HTTP {e.code})"
+                _cool_down("gemini", model, _rest_for(e.code, wait, body), log, why)
+                break
             except Exception as e:
-                _say(log, f"    [chat] gemini {model} attempt {attempt} failed: {e}")
-                time.sleep(2 * attempt)
+                # Timeouts and dropped connections: one quick retry, then rest the model.
+                if attempt < 2:
+                    _say(log, f"    [chat] gemini {model} attempt {attempt} failed: {e}")
+                    time.sleep(2)
+                    continue
+                _cool_down("gemini", model, 30, log, f"unreachable ({type(e).__name__})")
     return None
 
 
+_OPENROUTER_API = "https://openrouter.ai/api/v1"
+
+
+def _openrouter_candidates(log):
+    """OPENROUTER_MODEL, then OPENROUTER_FALLBACK_MODELS (or the defaults), pruned to
+    ids OpenRouter still lists. If none survive, the free text models with the largest
+    context stand in. The model list is public, so this needs no key."""
+    import urllib.request
+    configured = []
+    raw = ",".join([os.environ.get("OPENROUTER_MODEL") or "",
+                    os.environ.get("OPENROUTER_FALLBACK_MODELS") or ",".join(DEFAULT_OPENROUTER_MODELS)])
+    for model in raw.split(","):
+        model = model.strip()
+        if model and model not in configured:
+            configured.append(model)
+    if "openrouter" not in _LIVE:
+        try:
+            with urllib.request.urlopen(f"{_OPENROUTER_API}/models", timeout=15) as resp:
+                listed = json.loads(resp.read().decode("utf-8")).get("data") or []
+            _LIVE["openrouter"] = {m["id"]: m for m in listed if isinstance(m, dict) and m.get("id")}
+        except Exception as e:
+            _say(log, f"    [chat] openrouter model list unavailable ({e}) — using configured models")
+            _LIVE["openrouter"] = None
+    live = _LIVE["openrouter"]
+    if not live:
+        return configured
+    present = [m for m in configured if m in live]
+    if present:
+        return present
+
+    def text_out(info):
+        return "text" in ((info.get("architecture") or {}).get("output_modalities") or ["text"])
+
+    free = [m for m, info in live.items()
+            if m.endswith(":free") and (info.get("context_length") or 0) >= 32000 and text_out(info)]
+    free.sort(key=lambda m: -(live[m].get("context_length") or 0))
+    _say(log, "    [chat] none of the configured OpenRouter models exist — using its free models")
+    return free[:4]
+
+
 def _openrouter_chat(prompt, temperature, json_mode, log):
-    """OpenRouter fallback — one key fronts dozens of models, including free ones.
-    Uses plain HTTP so no extra SDK is needed. Returns text or None."""
-    api_key = os.environ.get("OPENROUTER_API_KEY")
+    """OpenRouter — one key fronts dozens of models, including free ones. Plain HTTP,
+    no SDK. Returns text or None."""
+    api_key = (os.environ.get("OPENROUTER_API_KEY") or "").strip()
     if not api_key:
         return None
     import urllib.request
     import urllib.error
 
-    model = os.environ.get("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": temperature,
-    }
-    if json_mode:
-        body["response_format"] = {"type": "json_object"}
-    data = json.dumps(body).encode("utf-8")
-
-    for attempt in range(1, 3):
-        try:
-            req = urllib.request.Request(
-                "https://openrouter.ai/api/v1/chat/completions",
-                data=data,
-                headers={"Authorization": f"Bearer {api_key}",
-                         "Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                parsed = json.loads(resp.read().decode("utf-8"))
-            return (parsed["choices"][0]["message"]["content"] or "").strip()
-        except urllib.error.HTTPError as e:
-            if e.code in _NON_RETRYABLE:
-                _say(log, f"    [chat] openrouter: non-retryable {e.code}")
-                return None
-            _say(log, f"    [chat] openrouter attempt {attempt} failed: HTTP {e.code}")
-            time.sleep(2 * attempt)
-        except Exception as e:
-            _say(log, f"    [chat] openrouter attempt {attempt} failed: {e}")
-            time.sleep(2 * attempt)
+    short_wait = _env_float("CHAT_SHORT_WAIT", 8)
+    for model in _openrouter_candidates(log):
+        if not _usable("openrouter", model):
+            continue
+        body = {"model": model, "temperature": temperature,
+                "messages": [{"role": "user", "content": prompt}]}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        data = json.dumps(body).encode("utf-8")
+        for attempt in range(1, 3):
+            try:
+                req = urllib.request.Request(
+                    f"{_OPENROUTER_API}/chat/completions", data=data,
+                    headers={"Authorization": f"Bearer {api_key}",
+                             "Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    parsed = json.loads(resp.read().decode("utf-8"))
+                choices = parsed.get("choices") or []
+                text = _clean(((choices[0].get("message") or {}).get("content") or "") if choices else "")
+                if text:
+                    joblog.ai("chat", "openrouter", model, ok=True)
+                    _recovered("openrouter", model)
+                    return text
+                # OpenRouter can answer 200 with an upstream error in the body.
+                detail = (parsed.get("error") or {}).get("message") or "empty answer"
+                _cool_down("openrouter", model, 30, log, f"no answer ({str(detail)[:80]})")
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    _mark_dead("openrouter", model, log)
+                    break
+                if e.code in _AUTH_ERRORS:
+                    _say(log, f"    [chat] openrouter rejected the key (HTTP {e.code}) — check OPENROUTER_API_KEY")
+                    joblog.ai("chat", "openrouter", model, ok=False, detail=f"HTTP {e.code} key rejected")
+                    return None
+                if e.code in (400, 402):
+                    # 400: this model rejects the request; 402: a paid model with no credit.
+                    _say(log, f"    [chat] openrouter {model}: HTTP {e.code}")
+                    joblog.ai("chat", "openrouter", model, ok=False, detail=f"HTTP {e.code}")
+                    break
+                wait = _retry_after_seconds(e, None)
+                if attempt < 2 and wait is not None and wait <= short_wait:
+                    time.sleep(wait)
+                    continue
+                _cool_down("openrouter", model, _rest_for(e.code, wait), log, f"busy (HTTP {e.code})")
+                break
+            except Exception as e:
+                if attempt < 2:
+                    _say(log, f"    [chat] openrouter {model} attempt {attempt} failed: {e}")
+                    time.sleep(2)
+                    continue
+                _cool_down("openrouter", model, 30, log, f"unreachable ({type(e).__name__})")
     return None
 
 
@@ -338,8 +578,8 @@ DEFAULT_CHAT_ORDER = "gemini,groq,openrouter"
 # The default picker is Gemini, not Groq. Selection is the one task in the pipeline
 # that has to read a WHOLE transcript, and the two providers are not comparable
 # there: Gemini Flash takes a 19-minute Hindi transcript (~12k tokens) in a single
-# call, while Groq's free tier allows 12k tokens PER MINUTE across all calls — so the
-# same transcript has to be split into a dozen chunks that then throttle each other.
+# call, while Groq's free tier allows 8k tokens PER MINUTE across all calls — so the
+# same transcript has to be split into many chunks that then throttle each other.
 DEFAULT_SELECTION_MODEL = "gemini"
 
 
@@ -355,14 +595,25 @@ SELECTION_MODELS = [
                            "for interviews and podcasts.")),
     ("auto",              (None, None, "Auto",
                            "Try each provider in turn. Never fails while one key works.")),
-    ("groq:llama-3.3-70b-versatile", ("groq", "llama-3.3-70b-versatile", "Llama 3.3 70B",
-                           "Groq. Strong judgement, but a small free-tier budget: long "
-                           "videos get split up and can hit rate limits.")),
-    ("groq:llama-3.1-8b-instant",    ("groq", "llama-3.1-8b-instant", "Llama 3.1 8B",
-                           "Groq. Much faster and cheaper, rougher picks.")),
+    ("groq:openai/gpt-oss-120b", ("groq", "openai/gpt-oss-120b", "GPT-OSS 120B",
+                           "Groq, free. A strong reasoning model; long videos are split "
+                           "into smaller pieces to fit the free per-minute budget.")),
+    ("groq:qwen/qwen3.8-27b",    ("groq", "qwen/qwen3.8-27b", "Qwen 3.8 27B",
+                           "Groq, free. Faster reasoning model, good second opinion.")),
     ("openrouter",        ("openrouter", None, "OpenRouter",
-                           "Whatever OPENROUTER_MODEL points at.")),
+                           "Optional extra fallback using OpenRouter's free models.")),
 ]
+
+# Selection keys saved before Groq retired its Llama models.
+LEGACY_SELECTION_KEYS = {
+    "groq:llama-3.3-70b-versatile": "groq:openai/gpt-oss-120b",
+    "groq:llama-3.1-8b-instant": "groq:qwen/qwen3.8-27b",
+}
+
+
+def _selection_entry(key):
+    key = (key or "auto").strip()
+    return dict(SELECTION_MODELS).get(LEGACY_SELECTION_KEYS.get(key, key))
 
 
 def selection_model_catalogue():
@@ -380,23 +631,35 @@ def selection_model_catalogue():
     return out
 
 
+def _wait_for_recovery(seconds):
+    """Sleep in short slices so a cancelled job is not held hostage by a cooldown."""
+    end = time.monotonic() + seconds
+    while True:
+        if CANCEL_CHECK is not None:
+            CANCEL_CHECK()
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(1.0, left))
+
+
 def chat(prompt, temperature=0.2, json_mode=False, log=None, groq_models=None,
          prefer_model=None):
     """Run a single-prompt completion through the whole provider chain.
 
     Order is configurable via env CHAT_ORDER (comma list of
     gemini,groq,openrouter). Returns the raw response text (caller parses
-    it), or "" if every provider failed. `json_mode=True` asks for strict JSON.
+    it), or "" if every provider failed. `json_mode=True` asks for strict JSON,
+    and an answer that is not JSON moves on to the next provider.
 
     `prefer_model` is a key from SELECTION_MODELS. It moves that provider to the
-    front (and pins its model, for Groq) WITHOUT dropping the rest of the chain —
-    a chosen model that is rate-limited still falls back rather than failing the
-    job, which is the whole reason this function exists.
+    front (and pins its model) WITHOUT dropping the rest of the chain — a chosen
+    model that is rate-limited still falls back rather than failing the job.
     """
-    models = groq_models or DEFAULT_GROQ_MODELS
-    forced = dict(SELECTION_MODELS).get((prefer_model or "auto").strip())
+    models = list(groq_models or DEFAULT_GROQ_MODELS)
+    forced = _selection_entry(prefer_model)
     forced_provider = forced[0] if forced else None
-    if forced and forced[1]:
+    if forced_provider == "groq" and forced[1]:
         models = [forced[1]] + [m for m in models if m != forced[1]]
     engines = {
         "gemini": lambda: _gemini_chat(prompt, temperature, json_mode, log,
@@ -404,23 +667,39 @@ def chat(prompt, temperature=0.2, json_mode=False, log=None, groq_models=None,
         "groq": lambda: _groq_chat(prompt, temperature, json_mode, models, log),
         "openrouter": lambda: _openrouter_chat(prompt, temperature, json_mode, log),
     }
-    order_str = os.environ.get("CHAT_ORDER", DEFAULT_CHAT_ORDER)
-    order = [o.strip().lower() for o in order_str.split(",") if o.strip()]
+    order = [o.strip().lower() for o in
+             os.environ.get("CHAT_ORDER", DEFAULT_CHAT_ORDER).split(",") if o.strip()]
+    order = [o for o in order if o in engines]
     if forced_provider:
         order = [forced_provider] + [o for o in order if o != forced_provider]
         _say(log, f"    [chat] preferred model: {prefer_model}")
 
-    for i, name in enumerate(order):
-        fn = engines.get(name)
-        if not fn:
-            continue
-        out = fn()
-        if out:
-            if i > 0:
-                _say(log, f"    [chat] recovered via fallback provider '{name}'")
+    deadline = time.monotonic() + _env_float("CHAT_PATIENCE", 300)
+    unparsed = ""          # a non-JSON answer, returned only if nothing better arrives
+    waited = False
+    while True:
+        for i, name in enumerate(order):
+            out = engines[name]()
+            if not out:
+                if i + 1 < len(order):
+                    _say(log, f"    [chat] '{name}' unavailable -> trying '{order[i + 1]}'")
+                continue
+            if json_mode and not _parses_as_json(out):
+                _say(log, f"    [chat] '{name}' answered without valid JSON — trying the next provider")
+                joblog.ai("chat", name, "", ok=False, detail="answer was not valid JSON")
+                unparsed = unparsed or out
+                continue
+            if i > 0 or waited:
+                _say(log, f"    [chat] recovered via provider '{name}'")
             return out
-        if i + 1 < len(order):
-            _say(log, f"    [chat] '{name}' unavailable -> trying '{order[i + 1]}'")
+        wait = _next_recovery(order)
+        if wait is None or time.monotonic() + wait > deadline:
+            break
+        _say(log, f"    [chat] every provider is busy — waiting {wait:.0f}s for the first to recover")
+        _wait_for_recovery(wait + 0.5)
+        waited = True
+    if unparsed:
+        return unparsed
     _say(log, "    [chat] ALL chat providers failed (returning empty)")
     joblog.ai("chat", "ALL PROVIDERS", "", ok=False, detail="every provider failed")
     return ""
@@ -429,14 +708,13 @@ def chat(prompt, temperature=0.2, json_mode=False, log=None, groq_models=None,
 # How much transcript one selection call may carry, per provider, in CHARACTERS.
 #
 # These are budgets for the FREE tiers, and the spread between them is the whole
-# reason long videos used to fail. Hindi tokenises at roughly 0.5 tokens/char on
-# Llama's tokenizer, so Groq's 12k tokens-per-minute ceiling is only ~22k characters
-# of Hindi per MINUTE — shared by every call. Gemini Flash has a million-token
-# context and a far larger per-minute allowance, so it swallows a feature-length
-# transcript whole and never needs splitting at all.
+# reason long videos used to fail. Hindi tokenises at roughly 0.5 tokens/char, so
+# Groq's 8k tokens-per-minute ceiling is only ~16k characters of Hindi per MINUTE,
+# shared by every call. Gemini Flash has a million-token context and a far larger
+# per-minute allowance, so it swallows a feature-length transcript whole.
 CHAT_CHUNK_CHARS = {
     "gemini":     240000,
-    "groq":         9000,
+    "groq":         6000,   # 8k tokens/min, and reasoning tokens count against it
     "openrouter":  24000,
 }
 DEFAULT_CHUNK_CHARS = 9000
@@ -456,8 +734,7 @@ def chunk_chars_for(prefer_model=None):
         except ValueError:
             pass
 
-    key = (prefer_model or "auto").strip()
-    forced = dict(SELECTION_MODELS).get(key)
+    forced = _selection_entry(prefer_model)
     provider = forced[0] if forced else None
     if not provider:
         st = provider_status().get("chat", {})

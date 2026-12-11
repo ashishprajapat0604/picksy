@@ -1,0 +1,212 @@
+/* Android Studio: the existing editor, adapted for touch. Caption preview
+   colours intentionally retain their authored styles. No remote UI assets. */
+:root.android-studio {
+  --bg:#F4F3F0; --surface:#FFFFFF; --surface-2:#EDECE8; --surface-3:#E3E2DD;
+  --line:#D8D7D1; --line-strong:#BCBBB4; --text:#181819; --text-2:#595955;
+  --text-3:#777770; --accent:#252526; --accent-deep:#151516; --sel:#E6E5E0;
+  --header-bg:#F4F3F0F2; --primary-hover:#363638;
+  --shadow:0 8px 28px #00000008; --shadow-sm:none;
+  --r-sm:10px; --r:12px; --r-lg:18px;
+  --t-xs:11px; --t-sm:12px; --t-cap:13px; --t-base:15px;
+  --check-a:#D8D7D1; --check-b:#F4F3F0;
+  color-scheme:light; scrollbar-gutter:auto;
+}
+:root.android-studio[data-theme="dark"] {
+  --bg:#0B0B0C; --surface:#131315; --surface-2:#1B1B1E; --surface-3:#232327;
+  --line:#2A2A2E; --line-strong:#414146; --text:#F4F3F0; --text-2:#A3A29E;
+  --text-3:#83827D; --accent:#F4F3F0; --accent-deep:#E2E1DB; --sel:#262629;
+  --header-bg:#0B0B0CF2; --primary-hover:#DCDAD3;
+  --check-a:#232327; --check-b:#131315; color-scheme:dark;
+}
+:root.android-studio body {background:var(--bg); letter-spacing:0; -webkit-tap-highlight-color:transparent}
+:root.android-studio body::before,:root.android-studio body::after,:root.android-studio .panel::before,:root.android-studio .panel::after,
+:root.android-studio :is(.opt,.fopt,.choice)::after,:root.android-studio .stagehead .t::before,
+:root.android-studio .stagebox::before,:root.android-studio .canvas::before,
+:root.android-studio .stagewrap::before,:root.android-studio .stagewrap::after {display:none}
+:root.android-studio :is(.panel,.choice,.opt,.fopt,.seg,.input,.select,.textarea,.drop,.stagewrap,.stagebox) {backdrop-filter:none; -webkit-backdrop-filter:none}
+:root.android-studio body > header {
+  height:64px; padding:0 20px; gap:10px; border-bottom:1px solid var(--line);
+  background:var(--header-bg); box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
+}
+:root.android-studio .brand-image {width:32px; height:32px; border-radius:9px; box-shadow:none; border:1px solid var(--line); background:var(--surface)}
+:root.android-studio .brand b {font-size:19px; font-weight:750; letter-spacing:-.7px}
+:root.android-studio .brand > span {font-size:11px; letter-spacing:.5px}
+:root.android-studio .pill {box-shadow:none; border:1px solid var(--line); background:var(--surface); font-size:11px}
+:root.android-studio .btn {min-height:44px; height:auto; padding:10px 14px; border:1px solid var(--line-strong); border-radius:10px; background:var(--surface-2); box-shadow:none; font-weight:600; transform:none}
+:root.android-studio .btn:hover:not(:disabled) {background:var(--surface-3); box-shadow:none; transform:none; border-color:var(--text-3)}
+:root.android-studio .btn-ghost {background:transparent; border-color:var(--line)}
+:root.android-studio .btn-primary,:root.android-studio[data-theme="dark"] .btn-primary {
+  color:var(--bg); background:var(--text); border-color:var(--text); box-shadow:none;
+}
+:root.android-studio .btn-primary:hover:not(:disabled) {background:var(--primary-hover); color:var(--bg); border-color:var(--primary-hover)}
+:root.android-studio .btn-icon {width:42px; padding:10px}
+:root.android-studio .shell {gap:22px; padding:24px 20px 110px}
+:root.android-studio .panel,:root.android-studio[data-theme="dark"] .panel {
+  border:1px solid var(--line); background:var(--surface); box-shadow:none; border-radius:18px; padding:25px;
+}
+:root.android-studio .panel > h1,:root.android-studio .sec > h1 {font-weight:700; letter-spacing:-.7px; font-size:25px; line-height:1.2}
+:root.android-studio .lede {font-size:13px; color:var(--text-2); line-height:1.65}
+:root.android-studio .step {border-radius:12px; border:1px solid transparent; background:transparent; box-shadow:none; transform:none}
+:root.android-studio .step:hover,:root.android-studio .step[aria-current="true"],
+:root.android-studio[data-theme="dark"] .step[aria-current="true"] {background:var(--surface-2); border-color:var(--line); box-shadow:none; transform:none}
+:root.android-studio .step .idx {border:1px solid var(--line-strong); box-shadow:none}
+:root.android-studio .step[aria-current="true"] .idx {background:var(--text); color:var(--bg); border-color:var(--text)}
+:root.android-studio :is(.input,.select,.textarea) {min-height:48px; padding:12px 13px; border:1px solid var(--line-strong); background-color:var(--surface-2); border-radius:10px; box-shadow:none; font-size:16px}
+:root.android-studio :is(.input,.select,.textarea):focus {border-color:var(--text-2); box-shadow:0 0 0 3px var(--sel); background-color:var(--surface)}
+:root.android-studio .seg {border:1px solid var(--line); background:var(--surface-2); border-radius:11px; gap:3px; padding:3px}
+:root.android-studio .seg button {min-height:44px; border-radius:8px; padding:9px 13px; font-size:13px}
+:root.android-studio .seg button[aria-pressed="true"] {background:var(--surface-3); box-shadow:inset 0 0 0 1px var(--line-strong); color:var(--text)}
+:root.android-studio :is(.choice,.opt,.fopt) {border:1px solid var(--line); background:var(--surface-2); box-shadow:none; border-radius:12px; transform:none}
+:root.android-studio :is(.choice,.opt,.fopt):hover {border-color:var(--text-3); background:var(--surface-3); box-shadow:none; transform:none}
+:root.android-studio :is(.choice,.opt,.fopt)[aria-pressed="true"] {border-color:var(--text-2); background:var(--sel); box-shadow:inset 0 0 0 1px var(--text-2)}
+:root.android-studio .choice .mark {border-color:var(--line-strong)}
+:root.android-studio .choice[aria-pressed="true"] .mark {border-color:var(--text)}
+:root.android-studio .choice[aria-pressed="true"] .mark::after {background:var(--text)}
+:root.android-studio .lbl .opt {background:none; border:0; padding:0; box-shadow:none}
+:root.android-studio .lbl {font-weight:600}
+:root.android-studio .help {line-height:1.65}
+:root.android-studio .stepper {border:1px solid var(--line-strong); background:var(--surface-2); border-radius:10px; box-shadow:none}
+:root.android-studio .stepper button {min-width:46px; min-height:46px}
+:root.android-studio .switch .track {background:var(--surface-3); border:1px solid var(--line-strong); box-shadow:none}
+:root.android-studio .switch input:checked + .track {background:var(--text); border-color:var(--text)}
+:root.android-studio .switch input:checked + .track::after {background:var(--bg)}
+:root.android-studio .drop {background:var(--surface-2); border:1px dashed var(--text-3); border-radius:14px; box-shadow:none; min-height:136px}
+:root.android-studio .drop:hover,:root.android-studio .drop[data-over="1"] {background:var(--surface-3); border-color:var(--text); box-shadow:none}
+:root.android-studio .filechip {background:var(--surface-2); border:1px solid var(--line); box-shadow:none; border-radius:12px}
+:root.android-studio .stagewrap {background:var(--surface); border:1px solid var(--line); border-radius:16px; box-shadow:none; padding:12px}
+:root.android-studio .stagehead {margin-bottom:10px}
+:root.android-studio .stagehead .t {color:var(--text-2); text-transform:uppercase; letter-spacing:1.3px; font-size:10px}
+:root.android-studio .stagehead .h {color:var(--text-3); font:10px ui-monospace,monospace}
+:root.android-studio .stagehead .h {background:transparent; box-shadow:none; border:0; padding:0}
+:root.android-studio .stagebox {background:transparent; border:0; box-shadow:none}
+:root.android-studio .canvas {border-radius:9px; border:1px solid #363638; background:#090909; box-shadow:none}
+:root.android-studio .note {border:1px solid var(--line); background:var(--surface-2); border-radius:12px; box-shadow:none}
+:root.android-studio .note[data-tone="err"] {background:var(--err-soft)}
+:root.android-studio .note[data-tone="ok"] {background:var(--ok-soft)}
+:root.android-studio .band {background:var(--surface-2); border:1px solid var(--line); box-shadow:none}
+:root.android-studio .bar {background:var(--surface-3); border:0; height:5px; padding:0}
+:root.android-studio .bar i {background:var(--text)}
+:root.android-studio :is(.clip,.kitrow) {border-bottom:1px solid var(--line)}
+:root.android-studio dialog {border:1px solid var(--line-strong); background:var(--surface); border-radius:20px; box-shadow:0 24px 100px #0007; max-height:90dvh}
+:root.android-studio dialog::backdrop {background:#0009; backdrop-filter:blur(6px)}
+:root.android-studio :is(.dlg-h,.dlg-f) {border-color:var(--line); border-style:solid; border-width:0 0 1px}
+:root.android-studio .dlg-f {border-width:1px 0 0}
+:root.android-studio .dlg-b {max-height:63dvh; padding:20px}
+:root.android-studio :focus-visible {outline:2px solid var(--text-2); outline-offset:3px}
+:root.android-studio .mobile-beta {display:inline-flex; align-items:center; font:600 8px/1.4 system-ui,sans-serif; letter-spacing:.7px; padding:3px 5px; border:1px solid var(--line-strong); color:var(--text-2); border-radius:4px; vertical-align:middle}
+:root.android-studio .brand .mobile-beta {font-size:8px; font-weight:600}
+:root.android-studio .mobile-tools {display:grid; gap:10px}
+:root.android-studio .mobile-tools .btn {justify-content:space-between; width:100%; min-height:50px}
+:root.android-studio .mobile-draft-recovery {display:grid; gap:12px; margin:20px 0; padding:16px; border:1px solid var(--line-strong); background:var(--surface-2); border-radius:12px}
+:root.android-studio .mobile-draft-recovery b {display:flex; align-items:center; gap:9px; font-size:13px}
+:root.android-studio .mobile-draft-recovery .help {margin:7px 0 0}
+:root.android-studio .mobile-inline-actions {display:flex; flex-wrap:wrap; gap:8px}
+:root.android-studio .mobile-inline-actions .btn {gap:8px}
+:root.android-studio .mobile-history {display:grid; gap:14px}
+:root.android-studio .mobile-history-list {display:grid; gap:0; min-width:0}
+:root.android-studio .mobile-history-row {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:16px; padding:18px 0; border-top:1px solid var(--line)}
+:root.android-studio .mobile-history-row b {font:600 12px ui-monospace,monospace; overflow-wrap:anywhere}
+:root.android-studio .mobile-history-row .help {margin:6px 0 0}
+:root.android-studio .mobile-job-message {display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere}
+:root.android-studio .mobile-info {display:grid; gap:0; font-size:13px}
+:root.android-studio .mobile-info > div {display:flex; justify-content:space-between; gap:20px; padding:12px 0; border-bottom:1px solid var(--line)}
+:root.android-studio .mobile-info dt {color:var(--text-2)}
+:root.android-studio .mobile-info dd {text-align:right; margin:0; overflow-wrap:anywhere}
+:root.android-studio .mobile-toast {position:fixed; z-index:100; left:16px; right:16px; bottom:164px; border:1px solid var(--line-strong); padding:14px 16px; background:var(--surface-3); border-radius:12px; font-size:13px; box-shadow:0 8px 24px #0004}
+@media(max-width:860px) {
+  :root.android-studio {scroll-padding-top:80px}
+  :root.android-studio body > header {height:60px; padding:0 14px; gap:8px; position:sticky; top:0; z-index:50}
+  :root.android-studio .brand {gap:7px}
+  :root.android-studio .brand > span:not(.mobile-beta) {display:none}
+  :root.android-studio .brand .mobile-beta {display:inline-flex}
+  :root.android-studio #statusPill {padding:8px; min-width:24px; background:none; border:0}
+  :root.android-studio #statusText {position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0)}
+  :root.android-studio header .btn {padding:9px 10px; min-height:40px; font-size:12px}
+  :root.android-studio #themeBtn {width:38px}
+  :root.android-studio .shell {display:flex; flex-direction:column; gap:14px; padding:14px 14px 206px; max-width:650px}
+  :root.android-studio .stage {width:100%; scroll-margin-top:76px}
+  :root.android-studio .panel,:root.android-studio[data-theme="dark"] .panel {padding:22px 18px; border-radius:16px}
+  :root.android-studio .side {order:-1; width:100%; position:relative; top:auto; padding:0; z-index:5; background:none; gap:8px; box-shadow:none}
+  :root.android-studio .stagewrap {display:grid; grid-template-columns:1fr minmax(0,124px); align-items:center; gap:8px 16px; min-height:220px; padding:14px 18px}
+  :root.android-studio .stagehead {grid-column:1; align-self:end; display:flex; flex-direction:column; align-items:start; gap:8px; margin:0}
+  :root.android-studio .stagehead .t {font-size:11px; letter-spacing:1.6px}
+  :root.android-studio .stagehead::after {content:'Tap the frame\A to edit layout.'; white-space:pre; font-size:24px; line-height:1.18; font-weight:650; letter-spacing:-.6px; color:var(--text); margin-top:8px}
+  :root.android-studio .stagebox {grid-column:2; grid-row:1 / 3; height:200px; min-height:0; padding:0; display:flex; align-items:center; justify-content:center}
+  :root.android-studio .side .legend {display:block; grid-column:1; font-size:11px; line-height:1.6; margin:0; max-width:180px}
+  :root.android-studio .side > .legend {padding:0 4px; max-width:none}
+  :root.android-studio #resetXY {position:static; align-self:flex-start; width:auto; min-height:38px; padding:9px 12px; font-size:11px}
+  :root.android-studio .rail {position:fixed; z-index:60; bottom:0; top:auto; left:0; right:0; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:3px; padding:7px 9px calc(8px + env(safe-area-inset-bottom)); background:var(--header-bg); border-top:1px solid var(--line); backdrop-filter:blur(18px); overflow:visible}
+  :root.android-studio .rail .step {display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-width:0; min-height:58px; padding:7px 2px; border:1px solid transparent; border-radius:10px}
+  :root.android-studio .rail .step .idx {display:grid; width:19px; height:19px; font:10px ui-monospace,monospace}
+  :root.android-studio .rail .step .t {font-size:10px; font-weight:600}
+  :root.android-studio .rail .step .v {display:none}
+  :root.android-studio .actions {position:fixed; z-index:45; bottom:calc(80px + env(safe-area-inset-bottom)); left:0; right:0; display:flex; gap:8px; flex-wrap:wrap; margin:0 !important; padding:10px 14px !important; background:var(--header-bg); backdrop-filter:blur(18px); border-top:1px solid var(--line)}
+  :root.android-studio .actions .btn {padding:10px 13px; font-size:12px}
+  :root.android-studio .actions .gap {display:none}
+  :root.android-studio #genBtn {margin-left:auto; flex:1; min-width:130px}
+  :root.android-studio #genHint {order:4; flex-basis:100%; text-align:center; font-size:10px; line-height:1.2}
+  :root.android-studio .grid {grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
+  :root.android-studio .fonts {grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
+  :root.android-studio .choices-row {grid-template-columns:1fr}
+  :root.android-studio .choice {padding:15px; min-height:70px}
+  :root.android-studio .field {margin-top:24px}
+  :root.android-studio .seg {display:flex; width:100%}
+  :root.android-studio .seg button {flex:1; padding:9px 8px; font-size:12px}
+  :root.android-studio .kitbody {padding-left:4px}
+  :root.android-studio .clip {flex-wrap:wrap; gap:10px}
+  :root.android-studio .clip .a {display:flex; gap:8px; margin-left:auto}
+  :root.android-studio .dlg-h,:root.android-studio .dlg-f {padding:16px}
+  :root.android-studio .dlg-f {flex-wrap:wrap}
+  :root.android-studio .keyrow .k a {min-height:36px; display:inline-flex; align-items:center}
+}
+@media(max-width:360px) {
+  :root.android-studio .brand-image {display:none}
+  :root.android-studio .shell {padding-left:10px; padding-right:10px}
+  :root.android-studio .panel,:root.android-studio[data-theme="dark"] .panel {padding:20px 14px}
+  :root.android-studio .actions .btn {padding:10px; font-size:11px}
+}
+@media(prefers-reduced-motion:reduce) {
+  :root.android-studio * {scroll-behavior:auto !important; transition:none !important}
+}
+
+/* Full-screen layout editor (mobile.js layoutEditor). */
+html.ml-open, html.ml-open body {overflow:hidden; overscroll-behavior:none}
+:root.android-studio #legend {display:none}
+:root.android-studio .stagebox[role="button"] {cursor:pointer; -webkit-tap-highlight-color:transparent}
+:root.android-studio .ml-launch {margin:10px 0 8px; min-height:44px}
+:root.android-studio .mobile-layout {position:fixed; inset:0; z-index:1000; display:flex; flex-direction:column;
+  background:var(--bg); color:var(--text); padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+:root.android-studio .mobile-layout[hidden] {display:none}
+:root.android-studio .ml-top {display:flex; align-items:center; gap:12px; padding:10px 14px}
+:root.android-studio .ml-title {display:flex; flex-direction:column; gap:2px; min-width:0}
+:root.android-studio .ml-title b {font-size:17px; font-weight:650}
+:root.android-studio .ml-title span {font-size:12.5px; color:var(--text-3)}
+:root.android-studio .ml-done {margin-left:auto; min-height:44px; padding:0 22px; flex:none}
+:root.android-studio .ml-stage {flex:1; min-height:0; display:flex; padding:4px 12px}
+:root.android-studio .mobile-layout .ml-stage .stagebox {flex:1; width:100%; height:100% !important; min-height:0;
+  padding:0; margin:0; display:grid; place-items:center; grid-column:auto; grid-row:auto}
+:root.android-studio .mobile-layout .canvas {touch-action:none; user-select:none; -webkit-user-select:none}
+:root.android-studio .mobile-layout .canvas .ov {touch-action:none; outline:1px dashed rgba(255,255,255,.3); outline-offset:4px}
+:root.android-studio .mobile-layout .canvas .ov[data-ml-sel] {outline:2px solid var(--accent); outline-offset:4px}
+:root.android-studio .ml-safe {position:absolute; inset:0; pointer-events:none; z-index:0}
+:root.android-studio .ml-safe[hidden] {display:none}
+:root.android-studio .ml-zone {position:absolute; background:rgba(255,82,82,.12); border:1px dashed rgba(255,128,128,.55)}
+:root.android-studio .ml-zone-top {left:0; right:0; top:0; height:9%; border-top:0}
+:root.android-studio .ml-zone-side {right:0; width:15%; top:45%; bottom:20%; border-right:0}
+:root.android-studio .ml-zone-bottom {left:0; right:0; bottom:0; height:20%; border-bottom:0; display:flex;
+  align-items:flex-end; justify-content:center; padding:0 8px 6px; color:rgba(255,200,200,.9); font-size:10px; text-align:center}
+:root.android-studio .ml-guide {position:absolute; top:0; bottom:0; left:50%; border-left:1px solid #4FC3F7; pointer-events:none; z-index:2}
+:root.android-studio .ml-guide[hidden] {display:none}
+:root.android-studio .ml-sheet {padding:12px 14px 14px; border-top:1px solid var(--line); background:var(--surface);
+  display:flex; flex-direction:column; gap:10px}
+:root.android-studio .ml-chips {display:flex; gap:8px; overflow-x:auto; scrollbar-width:none}
+:root.android-studio .ml-chips::-webkit-scrollbar {display:none}
+:root.android-studio .ml-chip {flex:none; min-height:40px; padding:0 16px; border-radius:999px; border:1px solid var(--line);
+  background:transparent; color:var(--text); font:inherit; font-size:14px}
+:root.android-studio .ml-chip[aria-pressed="true"] {background:var(--text); color:var(--bg); border-color:var(--text); font-weight:600}
+:root.android-studio .ml-size {display:grid; grid-template-columns:56px 1fr 56px; align-items:center; gap:10px}
+:root.android-studio .ml-step {min-height:52px; font-size:24px; padding:0; justify-content:center}
+:root.android-studio .ml-value {text-align:center; font-size:15px; font-variant-numeric:tabular-nums}
+:root.android-studio .ml-actions {display:grid; grid-template-columns:repeat(3,1fr); gap:8px}
+:root.android-studio .ml-actions .btn {min-height:44px; justify-content:center}
+:root.android-studio .ml-actions [aria-pressed="false"] {opacity:.55}

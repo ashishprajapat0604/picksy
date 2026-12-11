@@ -54,3 +54,12 @@ workflow-files.zip
 
 # Per-run logs (logs/shortsailogs) — runtime data, not code
 logs/
+
+# Android build products and machine-specific SDK location
+android/.gradle/
+android/.android-user/
+android/**/build/
+android/local.properties
+android/vendor/
+*.jks
+*.keystore

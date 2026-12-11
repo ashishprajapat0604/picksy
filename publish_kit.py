@@ -130,6 +130,8 @@ def _clip_block(clip: dict, local_idx: int) -> str:
     if clip.get("opening"):
         lines.append(f"  OPENS WITH: {_excerpt(clip['opening'], 160)}")
     lines.append(f"  TRANSCRIPT: {_excerpt(clip.get('transcript', '')) or '(no speech detected)'}")
+    if clip.get("visual"):
+        lines.append(f"  ON SCREEN: {_excerpt(clip['visual'], 360)}")
     return "\n".join(lines)
 
 
@@ -167,6 +169,9 @@ IF TONE IS "serious", the two sets are:
 TITLE RULES (all sets):
 - Every title must be ATTRACTIVE and ENGAGING. Never a flat summary of the clip.
 - Match the clip's actual content — do not invent facts that are not in the transcript.
+- ON SCREEN (when present) is what the video frames show: setting, people, mood,
+  visible text. Use it to make titles specific and visual, but the TRANSCRIPT is the
+  source of truth: never state a fact that only ON SCREEN suggests.
 - Hindi or Hinglish clips: write titles in Hinglish (Roman script), not Devanagari.
 - No hashtags inside titles. No numbering. Max 12 words per line.
 

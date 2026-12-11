@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.piksy.app'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.piksy.app'
+        minSdk 29
+        targetSdk 36
+        versionCode 2
+        versionName '1.1.0-beta'
+        testInstrumentationRunner 'com.piksy.app.StudioSmokeInstrumentation'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/studioAssets')
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.12'
+        if (System.getenv('PIKSY_BUILD_PYTHON')) buildPython(System.getenv('PIKSY_BUILD_PYTHON'))
+        pip {
+            install file('../vendor/pydantic-1.10.26-py3-none-any.whl').absolutePath
+            install 'fastapi==0.119.1'
+            install 'uvicorn==0.34.3'
+            install 'python-multipart==0.0.20'
+            install 'python-dotenv==1.2.1'
+            install 'groq==1.7.0'
+            install 'yt-dlp==2026.11.23'
+            install 'gdown==5.2.0'
+        }
+    }
+}
+
+// Copy only the engine sources, public assets and fonts. Never package user keys,
+// cookies, uploads or generated clips from the development machine.
+tasks.register('prepareStudioAssets', Exec) {
+    commandLine(System.getenv('PIKSY_BUILD_PYTHON') ?: 'python3',
+            rootProject.file('tools/prepare_studio.py'), '--assets-only')
+    inputs.files(rootProject.fileTree('../') {
+        include '*.py', 'templates/index.html', 'assets/**', 'fonts/*.ttf'
+    }, fileTree('src/main/mobile-ui'), rootProject.file('THIRD_PARTY_NOTICES.txt'), rootProject.file('tools/prepare_studio.py'))
+    outputs.dir layout.buildDirectory.dir('generated/studioAssets')
+}
+tasks.named('preBuild').configure { dependsOn 'prepareStudioAssets' }
+
+dependencies {
+    implementation 'dev.ffmpegkit-maintained:ffmpeg-kit-full-gpl:8.1.9'
+    implementation 'androidx.media3:media3-transformer:1.11.1'
+    implementation 'androidx.media3:media3-effect:1.11.1'
+    // Gemini Nano through AICore, for on-device clip vision on supported phones.
+    implementation 'com.google.mlkit:genai-prompt:1.0.0'
+    compileOnly 'androidx.annotation:annotation:1.6.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20260814'
+}

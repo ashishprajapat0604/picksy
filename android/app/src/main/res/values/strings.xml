@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="add_watermark">Add watermark · custom logo or Piksy</string>
+    <string name="burn_captions">Burn captions · uses online AI</string>
+    <string name="generate_post">Generate post title, caption and hashtags · online AI</string>
+    <string name="show_headline">Show part number / AI title</string>
+</resources>

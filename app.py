@@ -658,10 +658,10 @@ MANAGED_KEYS = [
      "help": "Free credit. Best Hindi transcription, and what the captions are timed from.",
      "url": "https://console.deepgram.com/signup"},
     {"key": "GROQ_API_KEY", "label": "Groq", "required": True,
-     "help": "Free. Transcription fallback, and an alternative clip picker.",
+     "help": "Free. Reasoning fallback when Gemini is busy, and a transcription fallback.",
      "url": "https://console.groq.com/keys"},
     {"key": "OPENROUTER_API_KEY", "label": "OpenRouter", "required": False,
-     "help": "Optional last-resort text fallback.", "url": "https://openrouter.ai/keys"},
+     "help": "Free. Last-resort fallback through OpenRouter's free models.", "url": "https://openrouter.ai/keys"},
 ]
 _MANAGED_KEY_NAMES = {k["key"] for k in MANAGED_KEYS}
 

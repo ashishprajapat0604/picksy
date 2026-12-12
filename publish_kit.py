@@ -8,7 +8,8 @@ For each finished clip this produces a "publish kit":
       set (POV / nobody / when you…). For serious clips the same two slots hold
       authority hooks and curiosity hooks instead — the goal is always a heading
       that is attractive and engaging, never a flat description.
-    • One short on-screen title (<= 6 words) — this is the one burned into the video.
+    • One on-screen intro (6-14 words, up to two lines) — burned into the video. It
+      sets the clip up so the viewer stays to watch, rather than just labelling it.
     • A ready-to-paste caption, hashtags, and a first comment.
     • Posting guidelines: best time to post, and per-platform notes.
 
@@ -36,7 +37,10 @@ _EXCERPT_CHARS = 700
 # de-prioritise it.
 _MIN_TAGS, _MAX_TAGS = 5, 12
 
-_ONSCREEN_MAX_WORDS = 6
+# The burned-in intro: long enough to set the clip up, short enough to read in the
+# first second or two. Two lines at most, which is also what a bro: / me: meme needs.
+_ONSCREEN_MAX_WORDS = 14
+_ONSCREEN_MAX_LINES = 2
 
 
 def _loads(raw: str):
@@ -98,9 +102,20 @@ def _clean_titles(titles, want: int) -> list:
 
 
 def _shorten_onscreen(text: str) -> str:
-    """The burned-in title has to fit the frame — clamp it to a few words."""
-    words = " ".join(str(text or "").split()).strip('"').split()
-    return " ".join(words[:_ONSCREEN_MAX_WORDS])
+    """The burned-in intro has to fit the frame: at most _ONSCREEN_MAX_LINES lines and
+    _ONSCREEN_MAX_WORDS words in all. A line break the model wrote is kept, because a
+    two-line meme ("bro: ..." / "me: ...") only works with its setup and punchline on
+    separate lines; the renderer turns it into a real line break."""
+    raw = str(text or "").replace("\\n", "\n").strip().strip('"').strip()
+    lines = [" ".join(ln.split()) for ln in raw.splitlines()]
+    out, budget = [], _ONSCREEN_MAX_WORDS
+    for ln in [ln for ln in lines if ln][:_ONSCREEN_MAX_LINES]:
+        words = ln.split()[:budget]
+        if not words:
+            break
+        out.append(" ".join(words))
+        budget -= len(words)
+    return "\n".join(out)
 
 
 def _fallback_kit(clip: dict) -> dict:
@@ -176,8 +191,19 @@ TITLE RULES (all sets):
 - No hashtags inside titles. No numbering. Max 12 words per line.
 
 ALSO for each clip:
-- "onscreen": the single strongest title, rewritten to MAX 6 WORDS, one line, no
-  emoji — this gets burned onto the video itself so it must be short.
+- "onscreen": the INTRO burned onto the video for the whole clip. NOT a label or a
+  plain heading: a brief hook that tells the viewer what they are about to watch
+  and makes them stay to see it. Be specific to THIS clip (the person, the
+  situation, the claim). Set it up, tease it or ask about it, but never give away
+  the payoff. 6 to 14 words. One line; or, for a funny clip, a two-line meme with
+  the setup and punchline on separate lines. No emoji, no hashtags.
+  Examples of the FORM, not the content:
+      Interviewer ne salary poochi, iska jawab sunke sab chup
+    ---
+      He thought nobody was recording what he did next
+    ---
+      bro: bas ek last game
+      me at 4am:
 - "caption": 1-2 sentences to paste in the post. Conversational, ends with a
   question or a call to comment.
 - "hashtags": 5-10 hashtags, mixing broad reach and topic-specific ones.
@@ -197,7 +223,7 @@ title must be written as \\n:
 {{"clips": [{{"clip": 0, "tone": "funny",
   "set_a_label": "Bro-format meme", "set_a": ["...", "...", "...", "...", "..."],
   "set_b_label": "POV / template meme", "set_b": ["...", "...", "...", "...", "..."],
-  "onscreen": "max six words",
+  "onscreen": "a 6-14 word intro hook",
   "caption": "...", "hashtags": ["#..."], "first_comment": "...",
   "best_time": "...", "platform_notes": "..."}}]}}
 
@@ -343,8 +369,9 @@ def render_txt(kit: dict, clip_meta: dict = None, verdict: dict = None) -> str:
         lines.append("")
 
     if kit.get("onscreen"):
-        lines += ["-" * 62, "  ON-SCREEN TITLE (burned into the video)", "-" * 62,
-                  f"  {kit['onscreen']}", ""]
+        lines += ["-" * 62, "  ON-SCREEN INTRO (burned into the video)", "-" * 62]
+        lines += [f"  {ln}" for ln in str(kit["onscreen"]).split("\n") if ln.strip()]
+        lines.append("")
 
     if kit.get("caption"):
         lines += ["-" * 62, "  CAPTION", "-" * 62, f"  {kit['caption']}", ""]

@@ -455,7 +455,10 @@ header{
   display:grid; place-items:center}
 .canvas .video::after{content:""; width:44px; height:44px; border-radius:50%;
   border:1.5px solid rgba(255,255,255,.22)}
-.ov{position:absolute; cursor:grab; max-width:88%; text-align:center;
+/* width:max-content matters: a box placed at left:50% would otherwise shrink to
+   the half of the frame to its right, wrapping a headline far sooner than the
+   renderer does (it wraps at the frame minus its 70px side margins, ~87%). */
+.ov{position:absolute; cursor:grab; width:max-content; max-width:88%; text-align:center;
   transform:translate(-50%,-50%); padding:3px}
 .ov:active{cursor:grabbing}
 .ov[data-drag="1"]{outline:1px dashed rgba(255,255,255,.55); outline-offset:3px}
@@ -2229,8 +2232,9 @@ dialog::backdrop{
           <label class="switch">
             <input type="checkbox" id="showTitle"><span class="track"></span>
             <span class="txt">Put an AI headline on the video
-              <small>Written per clip. Meme-format clips get a two-line "bro: / me:" headline; serious
-                ones get a straight hook. You can swap in any of the alternatives once the clips are done.</small></span>
+              <small>Written per clip: a short intro (up to two lines) that sets the clip up so viewers
+                stay to watch. Funny clips can get a two-line "bro: / me:" meme instead. You can swap in
+                any of the alternatives once the clips are done.</small></span>
           </label>
         </div>
 
@@ -3184,7 +3188,7 @@ function renderPreview() {
   syncCaptionPlayback(cap);
 
   // Headline — a two-line meme title keeps its own case, matching the renderer.
-  const headline = S.mode === "sequential" ? S.seriesTitle : (S.showTitle ? "This ruined my week" : "");
+  const headline = S.mode === "sequential" ? S.seriesTitle : (S.showTitle ? "He said trust me bro, then this happened" : "");
   title.hidden = !headline;
   if (headline) {
     title.dataset.meme = headline.includes("\n") ? "1" : "0";
